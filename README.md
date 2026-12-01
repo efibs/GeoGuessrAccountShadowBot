@@ -47,7 +47,7 @@ Push-based wherever GeoGuessr allows it, so events arrive within moments. Every 
 
 From Discord, members of the roles you configure can:
 
-- **Reply to DMs** by typing in the partner's forum post. Start a message with `//` to keep it in Discord.
+- **Reply to DMs** by typing in the partner's forum post. Start a message with `//` to keep it in Discord. A reply longer than GeoGuessr allows goes out as several messages.
 - **Accept or decline friend requests** with buttons. Declining asks for confirmation, because GeoGuessr then stops that person from sending another request, even if you become friends later.
 - **Post in club chat** with `/shadow club-say`.
 - **Manage automations** with `/automation`, and approve the runs that ask for it.

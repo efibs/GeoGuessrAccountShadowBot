@@ -372,6 +372,80 @@ public sealed class AutomationEngineTests
         (await RunsAsync(host)).Should().OnlyContain(run => run.State == AutomationRunState.Completed && run.FinishedAt != null);
     }
 
+    private static string LongDm(int parts) =>
+        $$"""{ "Name": "long", "On": "FriendRequestAccepted", "Do": [{ "SendDm": "{{string.Join(". ", Enumerable.Range(0, parts).Select(i => new string((char)('a' + i), 250)))}}" }] }""";
+
+    [Fact]
+    public async Task ALongDm_IsSentAsSeveralMessages_EachShownAsSentByTheRule()
+    {
+        await using var host = await HostAsync(LongDm(2));
+
+        await host.ProcessAsync(new FriendRequestAccepted(Peer));
+        await RunAutomationsAsync(host);
+
+        var first = new string('a', 250) + ".";
+        var second = new string('b', 250);
+        Received.InOrder(() =>
+        {
+            host.Sender.SendDirectMessageAsync(Peer, first, Arg.Any<CancellationToken>());
+            host.Sender.SendDirectMessageAsync(Peer, second, Arg.Any<CancellationToken>());
+        });
+        (await RunsAsync(host)).Should().ContainSingle().Which.State.Should().Be(AutomationRunState.Completed);
+
+        await host.ProcessAsync(new DirectMessageReceived(Dm(Own, first, host.Time.GetUtcNow(), "e1")));
+        await host.ProcessAsync(new DirectMessageReceived(Dm(Own, second, host.Time.GetUtcNow(), "e2")));
+        (await QueuedAsync<ChatLine>(host)).Should().HaveCount(2).And.OnlyContain(line => line.Origin == ChatLineOrigin.Automation);
+    }
+
+    [Fact]
+    public async Task ADmNeedingTooManyMessages_FailsTheRun()
+    {
+        await using var host = await HostAsync(LongDm(6));
+
+        await host.ProcessAsync(new FriendRequestAccepted(Peer));
+        await RunAutomationsAsync(host);
+
+        await host.Sender.DidNotReceiveWithAnyArgs().SendDirectMessageAsync(default!, default!, default);
+        var run = (await RunsAsync(host)).Single();
+        run.State.Should().Be(AutomationRunState.Failed);
+        run.Outcome.Should().Contain("at most 5");
+    }
+
+    [Fact]
+    public async Task EachMessageOfASplitDm_CountsAgainstThePlayersCap()
+    {
+        await using var host = await HostAsync(options => options.Control.Automation.MaxDmsPerPlayerPerHour = 2, LongDm(3));
+
+        await host.ProcessAsync(new FriendRequestAccepted(Peer));
+        await RunAutomationsAsync(host);
+
+        await host.Sender.DidNotReceiveWithAnyArgs().SendDirectMessageAsync(default!, default!, default);
+    }
+
+    [Fact]
+    public async Task ASplitDmWhosePartIsNeverEchoed_FailsAndSaysHowFarItGot()
+    {
+        await using var host = await HostAsync(LongDm(2));
+        host.EchoSends = false;
+        host.Api.GetChatHistoryAsync(Peer, Arg.Any<CancellationToken>()).Returns([]);
+
+        await host.ProcessAsync(new FriendRequestAccepted(Peer));
+        var running = RunAutomationsAsync(host);
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!host.Sender.ReceivedCalls().Any() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(5);
+        }
+
+        host.Time.Advance(host.Options.Control.DmReply.EchoTimeout);
+        await running.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await host.Sender.ReceivedWithAnyArgs(1).SendDirectMessageAsync(default!, default!, default);
+        var run = (await RunsAsync(host)).Single();
+        run.State.Should().Be(AutomationRunState.Failed);
+        run.Outcome.Should().Contain("Message 1 may not have arrived");
+    }
+
     [Fact]
     public async Task TheGlobalRate_DelaysActionsInsteadOfDroppingThem()
     {

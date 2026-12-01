@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Handlers;
 using GeoGuessrAccountShadowBot.Application.Notifications;
 using GeoGuessrAccountShadowBot.Application.Options;
@@ -13,14 +14,16 @@ using Microsoft.Extensions.Options;
 namespace GeoGuessrAccountShadowBot.Application.Control;
 
 /// <summary>
-/// Settles replies whose echo never came. It looks the message up in the chat history once, because
-/// a dropped socket can lose the echo of a message that did arrive.
+/// Settles replies whose echo never came and that nobody waits for any more, which is only the case
+/// when the bot stopped while sending. It looks the message up in the chat history once, because a
+/// dropped socket can lose the echo of a message that did arrive.
 /// </summary>
 public sealed partial class PendingReplyMonitor(
     IServiceScopeFactory scopes,
     IGeoGuessrApi api,
     AccountContext account,
     OutboxSignal outboxSignal,
+    ChatEchoes echoes,
     IOptions<ShadowOptions> options,
     TimeProvider timeProvider,
     ILogger<PendingReplyMonitor> logger,
@@ -35,7 +38,9 @@ public sealed partial class PendingReplyMonitor(
         {
             var store = scope.ServiceProvider.GetRequiredService<IShadowStore>();
             var cutoff = timeProvider.GetUtcNow() - options.Value.Control.DmReply.EchoTimeout;
-            var expired = await store.ReadPendingRepliesOlderThanAsync(cutoff, cancellationToken).ConfigureAwait(false);
+            var expired = (await store.ReadPendingRepliesOlderThanAsync(cutoff, cancellationToken).ConfigureAwait(false))
+                .Where(pending => !echoes.IsAwaited(ChatRoom.Direct(pending.PeerId), pending.TextHash))
+                .ToList();
 
             foreach (var pending in expired)
             {

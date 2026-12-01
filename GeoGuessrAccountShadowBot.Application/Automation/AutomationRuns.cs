@@ -128,11 +128,13 @@ public sealed class AutomationRateGate(TimeProvider timeProvider, IOptions<Shado
     private readonly Queue<DateTimeOffset> _lastHour = new();
     private readonly Dictionary<string, Queue<DateTimeOffset>> _dmsByPlayer = new(StringComparer.Ordinal);
 
-    /// <summary>Takes a slot, or says why not.</summary>
+    /// <summary>Takes slots, or says why not. All are taken or none.</summary>
     /// <param name="dmRecipient">The recipient, for a DM, which has its own limit per player.</param>
-    /// <param name="wait">How long until a slot frees up, for <see cref="RateDecision.Wait"/>.</param>
-    public RateDecision TryAcquire(string? dmRecipient, out TimeSpan wait)
+    /// <param name="wait">How long until enough slots free up, for <see cref="RateDecision.Wait"/>.</param>
+    /// <param name="count">How many actions, such as the messages a long DM is split into.</param>
+    public RateDecision TryAcquire(string? dmRecipient, out TimeSpan wait, int count = 1)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
         var settings = options.Value.Control.Automation;
         var now = timeProvider.GetUtcNow();
         wait = TimeSpan.Zero;
@@ -152,21 +154,15 @@ public sealed class AutomationRateGate(TimeProvider timeProvider, IOptions<Shado
                 }
 
                 Trim(dms, now - Hour);
-                if (dms.Count >= settings.MaxDmsPerPlayerPerHour)
+                if (dms.Count + count > settings.MaxDmsPerPlayerPerHour)
                 {
                     return RateDecision.PlayerLimit;
                 }
             }
 
-            if (_lastMinute.Count >= settings.MaxActionsPerMinute)
-            {
-                wait = _lastMinute.Peek() + Minute - now;
-            }
-
-            if (_lastHour.Count >= settings.MaxActionsPerHour)
-            {
-                wait = TimeSpan.FromTicks(Math.Max(wait.Ticks, (_lastHour.Peek() + Hour - now).Ticks));
-            }
+            var minuteWait = WaitFor(_lastMinute, settings.MaxActionsPerMinute, count, Minute, now);
+            var hourWait = WaitFor(_lastHour, settings.MaxActionsPerHour, count, Hour, now);
+            wait = minuteWait > hourWait ? minuteWait : hourWait;
 
             if (wait > TimeSpan.Zero)
             {
@@ -174,11 +170,29 @@ public sealed class AutomationRateGate(TimeProvider timeProvider, IOptions<Shado
                 return RateDecision.Wait;
             }
 
-            _lastMinute.Enqueue(now);
-            _lastHour.Enqueue(now);
-            dms?.Enqueue(now);
+            for (var i = 0; i < count; i++)
+            {
+                _lastMinute.Enqueue(now);
+                _lastHour.Enqueue(now);
+                dms?.Enqueue(now);
+            }
+
             return RateDecision.Acquired;
         }
+    }
+
+    /// <summary>How long until <paramref name="count"/> more fit in the window, or zero if they already do.</summary>
+    private static TimeSpan WaitFor(Queue<DateTimeOffset> taken, int max, int count, TimeSpan window, DateTimeOffset now)
+    {
+        var excess = taken.Count + count - max;
+        if (excess <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        // The slot that has to expire last before enough are free. More than the limit can never
+        // fit, which the engine checks before asking.
+        return excess <= taken.Count ? taken.ElementAt(excess - 1) + window - now : window;
     }
 
     private static void Trim(Queue<DateTimeOffset> queue, DateTimeOffset cutoff)

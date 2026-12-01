@@ -75,6 +75,7 @@ All from the client. Code 4100 could not be provoked, not with a browser, a seco
 - `roomId` is the two user ids, joined with a colon.
 - Sent messages come back on the inbox of every connection within about 40 ms, including those sent from a browser.
 - **Text longer than 300 characters is silently cut to 300.**
+- **Only 4 line breaks are kept in a message, and later ones become spaces.** Measured in club chat by GeoClubBot (#502), and assumed for DMs.
 - Text is otherwise stored unchanged, including whitespace, HTML and `@everyone`.
 - A DM delivered to a connected socket isn't counted as unread, so `/chat/unreads` can't be used to find missed messages. A DM sent while nothing is connected does appear there.
 - `friendChatRooms` in the friends summary lists rooms with their messages, whatever their unread state.

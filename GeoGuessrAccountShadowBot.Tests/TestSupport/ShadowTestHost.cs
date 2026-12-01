@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 using GeoGuessrAccountShadowBot.Application;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Notifications;
 using GeoGuessrAccountShadowBot.Application.Options;
 using GeoGuessrAccountShadowBot.Application.Pipeline;
 using GeoGuessrAccountShadowBot.Application.Ports;
+using GeoGuessrAccountShadowBot.Domain;
 using GeoGuessrAccountShadowBot.Domain.Events;
+using GeoGuessrAccountShadowBot.Domain.Model;
 using GeoGuessrAccountShadowBot.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -55,6 +58,12 @@ internal sealed class ShadowTestHost : IAsyncDisposable
     public IGeoGuessrApi Api { get; } = Substitute.For<IGeoGuessrApi>();
 
     public IGeoGuessrChatSender Sender { get; } = Substitute.For<IGeoGuessrChatSender>();
+
+    /// <summary>
+    /// Whether a successful send comes back as GeoGuessr's echo, as it does within milliseconds in
+    /// production. Off, a sender waits out its echo timeout.
+    /// </summary>
+    public bool EchoSends { get; set; } = true;
 
     public IGuildRoleReader Roles { get; } = Substitute.For<IGuildRoleReader>();
 
@@ -116,7 +125,7 @@ internal sealed class ShadowTestHost : IAsyncDisposable
 
         services.AddSingleton<TimeProvider>(Time);
         services.AddSingleton(Api);
-        services.AddSingleton(Sender);
+        services.AddSingleton<IGeoGuessrChatSender>(provider => new EchoingSender(Sender, provider.GetRequiredService<ChatEchoes>(), () => EchoSends));
         services.AddSingleton(Roles);
         services.AddSingleton<IExternalSourceFactory>(Sources);
         if (_lookUpNames)
@@ -313,5 +322,34 @@ internal static class TestOptions
         options.Forum.ChannelId = 3;
         options.Control.AuthorizedRoleIds = [ShadowTestHost.AuthorizedRole];
         return options;
+    }
+}
+
+/// <summary>Echoes what a test's sender substitute accepted, as GeoGuessr does.</summary>
+internal sealed class EchoingSender(IGeoGuessrChatSender inner, ChatEchoes echoes, Func<bool> enabled) : IGeoGuessrChatSender
+{
+    private int _nextId;
+
+    public async Task<Result> SendDirectMessageAsync(string peerId, string text, CancellationToken cancellationToken = default)
+    {
+        var result = await inner.SendDirectMessageAsync(peerId, text, cancellationToken);
+        Echo(result, ChatRoom.Direct(peerId), text);
+        return result;
+    }
+
+    public async Task<Result> SendClubMessageAsync(string clubId, string text, CancellationToken cancellationToken = default)
+    {
+        var result = await inner.SendClubMessageAsync(clubId, text, cancellationToken);
+        Echo(result, ChatRoom.Club(clubId), text);
+        return result;
+    }
+
+    private void Echo(Result result, ChatRoom room, string text)
+    {
+        if (result.IsSuccess && enabled())
+        {
+            var id = $"echo-{Interlocked.Increment(ref _nextId)}";
+            echoes.Offer(room, new ChatMessage(id, ChatPayloadType.Text, text, ShadowTestHost.OwnUserId, room.Id, false, DateTimeOffset.UnixEpoch, room.ToString()));
+        }
     }
 }

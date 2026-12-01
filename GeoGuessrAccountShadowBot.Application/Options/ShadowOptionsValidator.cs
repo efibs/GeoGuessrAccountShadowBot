@@ -168,6 +168,14 @@ public sealed class ShadowOptionsValidator : IValidateOptions<ShadowOptions>
             errors.Add($"Control:FriendRequestButtons needs Events:{EventKeys.FriendRequestReceived} with its card, which holds the buttons.");
         }
 
+        foreach (var (limits, section) in new[] { (control.DmReply.Limits, "Control:DmReply"), (control.ClubChat.Limits, "Control:ClubChat") })
+        {
+            if (limits.MaxLength < 20 || limits.MaxLineBreaks < 0 || limits.MaxParts < 1)
+            {
+                errors.Add($"{section}:MaxLength must be at least 20, MaxLineBreaks at least 0 and MaxParts at least 1.");
+            }
+        }
+
         if (control.ClubChat.Enabled && (!options.GeoGuessr.Club.Enabled || !options.GeoGuessr.Socket.Enabled))
         {
             errors.Add("Control:ClubChat needs GeoGuessr:Club:Enabled and GeoGuessr:Socket:Enabled.");

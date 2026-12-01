@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Handlers;
 using GeoGuessrAccountShadowBot.Application.Notifications;
@@ -22,13 +23,14 @@ namespace GeoGuessrAccountShadowBot.Application.Control;
 public sealed record ForumReply(ulong ThreadId, ulong MessageId, ulong AuthorId, string Text, bool HasOtherContent);
 
 /// <summary>
-/// Sends a message typed in Discord as a GeoGuessr DM. Sends are never retried and never queued: a
-/// message appearing minutes late, or twice, would be worse than telling its author it failed.
+/// Sends a message typed in Discord as a GeoGuessr DM, split into several messages when GeoGuessr
+/// would cut it. Sends are never retried and never queued: a message appearing minutes late, or
+/// twice, would be worse than telling its author it failed.
 /// </summary>
 public sealed class DmReplyService(
     IServiceScopeFactory scopes,
     ControlCommandRunner runner,
-    IGeoGuessrChatSender sender,
+    ChatPartSender sender,
     ConnectionStatus connection,
     OutboxSignal outboxSignal,
     IOptions<ShadowOptions> options,
@@ -59,16 +61,24 @@ public sealed class DmReplyService(
             ct => SendAsync(reply, partner.PartnerUserId, ct),
             cancellationToken).ConfigureAwait(false);
 
-        if (!result.IsSuccess)
+        if (result.IsSuccess)
         {
-            var kind = result.Error!.Kind == ErrorKind.Unavailable ? ReplyFeedbackKind.NotSent : ReplyFeedbackKind.Refused;
-            await SendFeedbackAsync(reply, kind, result.Error.Message, cancellationToken).ConfigureAwait(false);
+            await SendFeedbackAsync(reply, ReplyFeedbackKind.Delivered, null, cancellationToken).ConfigureAwait(false);
+            return;
         }
+
+        var kind = result.Error!.Code switch
+        {
+            "chat.unconfirmed" or "chat.partial" => ReplyFeedbackKind.Unconfirmed,
+            _ when result.Error.Kind == ErrorKind.Unavailable => ReplyFeedbackKind.NotSent,
+            _ => ReplyFeedbackKind.Refused
+        };
+        await SendFeedbackAsync(reply, kind, result.Error.Message, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<Result> SendAsync(ForumReply reply, string peerId, CancellationToken cancellationToken)
     {
-        if (Validate(reply) is { } invalid)
+        if (Validate(reply, out var parts) is { } invalid)
         {
             return invalid;
         }
@@ -78,44 +88,41 @@ public sealed class DmReplyService(
             return Unavailable();
         }
 
-        // The pending row must exist before the send, because the echo can come back within milliseconds.
-        var hash = ChatText.Hash(reply.Text);
-        await SavePendingAsync(peerId, hash, reply, cancellationToken).ConfigureAwait(false);
-
-        var result = await sender.SendDirectMessageAsync(peerId, reply.Text, cancellationToken).ConfigureAwait(false);
-        if (!result.IsSuccess)
-        {
-            await RemovePendingAsync(peerId, hash, cancellationToken).ConfigureAwait(false);
-        }
-
-        return result;
+        // Each part is recorded before it goes out, because its echo can come back within
+        // milliseconds, and the record is what keeps the echo from showing up as a new message.
+        var hooks = new ChatPartHooks(
+            (part, ct) => SavePendingAsync(peerId, ChatText.Hash(part), reply, ct),
+            (part, ct) => RemovePendingAsync(peerId, ChatText.Hash(part), ct));
+        return await sender.SendAsync(ChatRoom.Direct(peerId), parts, options.Value.Control.DmReply.EchoTimeout, hooks, cancellationToken).ConfigureAwait(false);
     }
 
-    private Error? Validate(ForumReply reply)
+    private Error? Validate(ForumReply reply, out IReadOnlyList<string> parts)
     {
         var settings = options.Value.Control.DmReply;
+        parts = [];
 
         if (reply.HasOtherContent)
         {
             return new Error(ErrorKind.Validation, "dm-reply.unsupported", "GeoGuessr chat can only carry text, so attachments and stickers can't be sent.");
         }
 
-        if (string.IsNullOrWhiteSpace(reply.Text))
+        if (ChatTextSplitter.TrySplit(reply.Text, settings.Limits, out parts, "dm-reply") is { } invalid)
         {
-            return new Error(ErrorKind.Validation, "dm-reply.empty", "There is no text to send.");
+            return invalid;
         }
 
-        if (reply.Text.Length > settings.MaxLength)
+        if (parts.Count > settings.MaxPerMinute)
         {
-            return new Error(ErrorKind.Validation, "dm-reply.too_long", $"GeoGuessr cuts messages at {settings.MaxLength} characters, and this one has {reply.Text.Length}.");
+            return new Error(ErrorKind.Validation, "dm-reply.rate_limited", $"This needs {parts.Count} GeoGuessr messages, but at most {settings.MaxPerMinute} may be sent a minute.");
         }
 
-        return TryTakeRateSlot(settings.MaxPerMinute)
+        return TryTakeRateSlots(settings.MaxPerMinute, parts.Count)
             ? null
             : new Error(ErrorKind.Validation, "dm-reply.rate_limited", "Too many messages in the last minute. Try again shortly.");
     }
 
-    private bool TryTakeRateSlot(int maxPerMinute)
+    /// <summary>Takes a slot for each message, all or none.</summary>
+    private bool TryTakeRateSlots(int maxPerMinute, int count)
     {
         var now = timeProvider.GetUtcNow();
         lock (_rateLock)
@@ -125,12 +132,16 @@ public sealed class DmReplyService(
                 _recentSends.Dequeue();
             }
 
-            if (_recentSends.Count >= maxPerMinute)
+            if (_recentSends.Count + count > maxPerMinute)
             {
                 return false;
             }
 
-            _recentSends.Enqueue(now);
+            for (var i = 0; i < count; i++)
+            {
+                _recentSends.Enqueue(now);
+            }
+
             return true;
         }
     }
@@ -191,7 +202,7 @@ public sealed class DmReplyService(
         }
     }
 
-    private async Task SendFeedbackAsync(ForumReply reply, ReplyFeedbackKind kind, string reason, CancellationToken cancellationToken)
+    private async Task SendFeedbackAsync(ForumReply reply, ReplyFeedbackKind kind, string? reason, CancellationToken cancellationToken)
     {
         var scope = scopes.CreateAsyncScope();
         await using (scope.ConfigureAwait(false))

@@ -2,6 +2,7 @@
 
 using System.Security.Cryptography;
 using System.Text;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Notifications;
 using GeoGuessrAccountShadowBot.Application.Pipeline;
 using GeoGuessrAccountShadowBot.Application.Ports;
@@ -40,10 +41,10 @@ public static class ChatText
 
 /// <summary>
 /// Mirrors a direct message. An outgoing message is matched against messages sent through the bot:
-/// a reply typed in Discord only needs confirming, a message from an automation is shown as such,
-/// and anything else came from another login and is worth showing.
+/// a reply typed in Discord was already confirmed by its sender, a message from an automation is
+/// shown as such, and anything else came from another login and is worth showing.
 /// </summary>
-public sealed class DirectMessageHandler(IShadowStore store, IEventContext context, AccountContext account)
+public sealed class DirectMessageHandler(IShadowStore store, IEventContext context, AccountContext account, ChatEchoes echoes)
     : IShadowEventHandler<DirectMessageReceived>
 {
     public async ValueTask HandleAsync(DirectMessageReceived shadowEvent, CancellationToken cancellationToken)
@@ -53,13 +54,18 @@ public sealed class DirectMessageHandler(IShadowStore store, IEventContext conte
 
         if (message.IsSentBy(account.UserId) && message.Text is { } sentText)
         {
+            // The socket offers echoes as they arrive. This covers those that only came back through catch-up.
+            echoes.Offer(ChatRoom.Direct(peerId), message);
+
             var pending = await store.FindPendingReplyAsync(peerId, ChatText.Hash(sentText), cancellationToken).ConfigureAwait(false);
             if (pending is not null)
             {
                 await store.RemovePendingReplyAsync(pending.Id, cancellationToken).ConfigureAwait(false);
-                context.Notify(pending.IsFromAutomation
-                    ? new ChatLine(peerId, ChatLineOrigin.Automation, new UntrustedText(sentText), message.SentAt, pending.AutomationRule)
-                    : new ReplyFeedback(pending.ThreadId, pending.MessageId, ReplyFeedbackKind.Delivered, null));
+                if (pending.IsFromAutomation)
+                {
+                    context.Notify(new ChatLine(peerId, ChatLineOrigin.Automation, new UntrustedText(sentText), message.SentAt, pending.AutomationRule));
+                }
+
                 return;
             }
         }
@@ -77,11 +83,15 @@ public sealed class DirectMessageHandler(IShadowStore store, IEventContext conte
 /// <summary>
 /// Mirrors a club chat message.
 /// </summary>
-public sealed class ClubChatMessageHandler(IEventContext context) : IShadowEventHandler<ClubChatMessageReceived>
+public sealed class ClubChatMessageHandler(IEventContext context, AccountContext account, ChatEchoes echoes) : IShadowEventHandler<ClubChatMessageReceived>
 {
     public ValueTask HandleAsync(ClubChatMessageReceived shadowEvent, CancellationToken cancellationToken)
     {
         var message = shadowEvent.Message;
+        if (message.IsSentBy(account.UserId))
+        {
+            echoes.Offer(ChatRoom.Club(shadowEvent.ClubId), message);
+        }
         if (ChatText.Describe(message) is { } text)
         {
             context.Notify(new EventCard(

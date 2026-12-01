@@ -142,7 +142,7 @@ Scripts only see these values. They can't read files or reach anything else, and
 
 A friend step reads the friend list first and does nothing when there's nothing to do, such as accepting a request that was already answered, or sending one to someone who is already a friend. `DeclineFriendRequest` stops that person from sending another request, as it does from the site.
 
-GeoGuessr cuts messages at 300 characters, so longer ones fail. DMs need the socket.
+GeoGuessr cuts messages at 300 characters and keeps only 4 line breaks in one, so a longer text is sent as several messages, at most 5, each after the one before came back. Each counts as an action, and each DM towards `MaxDmsPerPlayerPerHour`. A text that needs more messages fails the run, and so does one whose message GeoGuessr doesn't confirm, which stops the rest. DMs need the socket.
 
 **In Discord:**
 
