@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+using GeoGuessrAccountShadowBot.Application.Chat;
+
 namespace GeoGuessrAccountShadowBot.Application.Options;
 
 /// <summary>
@@ -204,9 +206,16 @@ public sealed class DmReplyOptions
     /// <summary>Messages starting with this stay in Discord, so staff can talk in a post.</summary>
     public string IgnorePrefix { get; set; } = "//";
 
-    /// <summary>GeoGuessr silently cuts messages at 300 characters, so longer ones are refused.</summary>
+    /// <summary>GeoGuessr silently cuts messages at 300 characters, so longer text is split into several messages.</summary>
     public int MaxLength { get; set; } = 300;
 
+    /// <summary>GeoGuessr keeps this many line breaks in a message (a blank line is two), so text with more is split too.</summary>
+    public int MaxLineBreaks { get; set; } = 4;
+
+    /// <summary>Text that needs more messages than this is refused.</summary>
+    public int MaxParts { get; set; } = 5;
+
+    /// <summary>Counts each message a text is split into.</summary>
     public int MaxPerMinute { get; set; } = 20;
 
     /// <summary>How long to wait for a sent message to come back on the socket.</summary>
@@ -214,13 +223,27 @@ public sealed class DmReplyOptions
 
     /// <summary>How long a reply waits for a socket that is reconnecting.</summary>
     public TimeSpan ReconnectGrace { get; set; } = TimeSpan.FromSeconds(20);
+
+    public ChatLimits Limits => new(MaxLength, MaxLineBreaks, MaxParts);
 }
 
 public sealed class ClubChatOptions
 {
     public bool Enabled { get; set; }
 
+    /// <summary>GeoGuessr silently cuts messages at 300 characters, so longer text is split into several messages.</summary>
     public int MaxLength { get; set; } = 300;
+
+    /// <summary>GeoGuessr keeps this many line breaks in a message (a blank line is two), so text with more is split too.</summary>
+    public int MaxLineBreaks { get; set; } = 4;
+
+    /// <summary>Text that needs more messages than this is refused.</summary>
+    public int MaxParts { get; set; } = 5;
+
+    /// <summary>How long to wait for a sent message to come back on the socket before the next one goes out.</summary>
+    public TimeSpan EchoTimeout { get; set; } = TimeSpan.FromSeconds(15);
+
+    public ChatLimits Limits => new(MaxLength, MaxLineBreaks, MaxParts);
 }
 
 public sealed class ToggleOptions

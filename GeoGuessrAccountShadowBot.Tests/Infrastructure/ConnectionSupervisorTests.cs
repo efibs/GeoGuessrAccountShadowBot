@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using AwesomeAssertions;
 using GeoGuessrAccountShadowBot.Application;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Options;
 using GeoGuessrAccountShadowBot.Application.Pipeline;
@@ -57,6 +58,7 @@ public sealed class ConnectionSupervisorTests : IAsyncLifetime
             Status,
             _host.Get<ConnectionAnnouncer>(),
             _host.Get<IEventPublisher>(),
+            _host.Get<ChatEchoes>(),
             _host.Get<ReconciliationCoordinator>(),
             _host.Get<ReconcileRequests>(),
             _host.Get<IOptions<ShadowOptions>>(),

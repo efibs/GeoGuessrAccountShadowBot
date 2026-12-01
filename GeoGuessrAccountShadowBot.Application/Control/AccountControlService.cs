@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Options;
 using GeoGuessrAccountShadowBot.Application.Ports;
@@ -15,7 +16,7 @@ namespace GeoGuessrAccountShadowBot.Application.Control;
 public sealed class AccountControlService(
     ControlCommandRunner runner,
     IGeoGuessrApi api,
-    IGeoGuessrChatSender sender,
+    ChatPartSender sender,
     AccountContext account,
     ConnectionStatus connection,
     ReconcileRequests reconcile,
@@ -46,9 +47,9 @@ public sealed class AccountControlService(
                 return Task.FromResult<Result>(new Error(ErrorKind.NotFound, "club-chat.no_club", "This account isn't in a club."));
             }
 
-            if (string.IsNullOrWhiteSpace(text) || text.Length > settings.MaxLength)
+            if (ChatTextSplitter.TrySplit(text, settings.Limits, out var parts, "club-chat") is { } invalid)
             {
-                return Task.FromResult<Result>(new Error(ErrorKind.Validation, "club-chat.length", $"Messages must have between 1 and {settings.MaxLength} characters."));
+                return Task.FromResult<Result>(invalid);
             }
 
             if (connection.Current.Phase != ConnectionPhase.Connected)
@@ -56,7 +57,7 @@ public sealed class AccountControlService(
                 return Task.FromResult<Result>(new Error(ErrorKind.Unavailable, "club-chat.offline", "The bot isn't connected to GeoGuessr right now."));
             }
 
-            return sender.SendClubMessageAsync(clubId, text, ct);
+            return sender.SendAsync(ChatRoom.Club(clubId), parts, settings.EchoTimeout, null, ct);
         }, cancellationToken);
     }
 

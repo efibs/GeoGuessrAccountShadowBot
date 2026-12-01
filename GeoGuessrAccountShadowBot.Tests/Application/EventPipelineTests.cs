@@ -67,7 +67,7 @@ public sealed class EventPipelineTests
     }
 
     [Fact]
-    public async Task EchoOfABotReply_IsConfirmedAndNotMirrored()
+    public async Task EchoOfABotReply_IsNotMirrored()
     {
         await using var host = await ShadowTestHost.CreateAsync();
         await host.WithStoreAsync(async store =>
@@ -79,8 +79,9 @@ public sealed class EventPipelineTests
 
         await host.ProcessAsync(new DirectMessageReceived(Outgoing()));
 
-        var feedback = (await host.ReadQueuedMessagesAsync()).Should().ContainSingle().Which.Should().BeOfType<ReplyFeedback>().Subject;
-        feedback.Should().Be(new ReplyFeedback(70, 80, ReplyFeedbackKind.Delivered, null));
+        // The sender, which waits for this echo, reports the delivery.
+        (await host.ReadQueuedMessagesAsync()).Should().BeEmpty();
+        (await host.WithStoreAsync(store => store.FindPendingReplyAsync(Peer, GeoGuessrAccountShadowBot.Application.Handlers.ChatText.Hash("hello")))).Should().BeNull();
     }
 
     [Fact]
@@ -97,7 +98,7 @@ public sealed class EventPipelineTests
         await host.ProcessAsync(new DirectMessageReceived(Outgoing("m2")));
         await host.ProcessAsync(new DirectMessageReceived(Outgoing("m3")));
 
-        (await host.ReadQueuedMessagesAsync()).Select(message => message.GetType()).Should().Equal(typeof(ReplyFeedback), typeof(ChatLine));
+        (await host.ReadQueuedMessagesAsync()).Select(message => message.GetType()).Should().Equal(typeof(ChatLine));
     }
 
     [Theory]

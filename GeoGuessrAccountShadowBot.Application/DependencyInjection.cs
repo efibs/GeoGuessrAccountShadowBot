@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 using GeoGuessrAccountShadowBot.Application.Automation;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Control;
 using GeoGuessrAccountShadowBot.Application.Handlers;
@@ -63,6 +64,8 @@ public static class DependencyInjection
         services.AddSingleton<ReconcileRequests>();
         services.AddSingleton<ReconciliationCoordinator>();
         services.AddSingleton<ControlCommandRunner>();
+        services.AddSingleton<ChatEchoes>();
+        services.AddSingleton<ChatPartSender>();
         services.AddSingleton<DmReplyService>();
         services.AddSingleton<AccountControlService>();
         services.AddSingleton<PendingReplyMonitor>();

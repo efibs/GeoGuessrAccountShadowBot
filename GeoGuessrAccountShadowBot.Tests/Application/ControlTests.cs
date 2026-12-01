@@ -3,6 +3,7 @@
 using System.Collections.Immutable;
 using AwesomeAssertions;
 using GeoGuessrAccountShadowBot.Application;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Control;
 using GeoGuessrAccountShadowBot.Application.Handlers;
@@ -140,13 +141,122 @@ public sealed class DmReplyServiceTests
     }
 
     [Fact]
-    public async Task TooLongReply_IsRefusedRatherThanCut()
+    public async Task TooLongReply_IsSplitIntoMessagesGeoGuessrWontCut()
+    {
+        await using var host = await CreateHostAsync();
+        var first = new string('a', 200);
+        var second = new string('b', 200);
+
+        await HandleAsync(host, Reply($"{first}. {second}"));
+
+        Received.InOrder(() =>
+        {
+            host.Sender.SendDirectMessageAsync(Peer, $"{first}.", Arg.Any<CancellationToken>());
+            host.Sender.SendDirectMessageAsync(Peer, second, Arg.Any<CancellationToken>());
+        });
+        (await host.ReadQueuedMessagesAsync()).Should().ContainSingle()
+            .Which.Should().Be(new ReplyFeedback(ThreadId, MessageId, ReplyFeedbackKind.Delivered, null));
+    }
+
+    [Fact]
+    public async Task ReplyNeedingTooManyMessages_IsRefused()
     {
         await using var host = await CreateHostAsync();
 
-        await HandleAsync(host, Reply(new string('x', 301)));
+        await HandleAsync(host, Reply(new string('x', 1501)));
 
-        await ShouldBeRefusedAsync(host, ReplyFeedbackKind.Refused, "300");
+        await ShouldBeRefusedAsync(host, ReplyFeedbackKind.Refused, "at most 5");
+    }
+
+    [Fact]
+    public async Task TooManyLineBreaks_StartANewMessage()
+    {
+        await using var host = await CreateHostAsync();
+
+        await HandleAsync(host, Reply("1\n2\n3\n4\n5\n6"));
+
+        await host.Sender.Received(1).SendDirectMessageAsync(Peer, "1\n2\n3\n4\n5", Arg.Any<CancellationToken>());
+        await host.Sender.Received(1).SendDirectMessageAsync(Peer, "6", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task MissingEcho_StopsTheRestAndSaysHowFarItGot()
+    {
+        await using var host = await CreateHostAsync();
+        host.Api.GetChatHistoryAsync(Peer, Arg.Any<CancellationToken>()).Returns([]);
+        var parts = 0;
+        host.Sender.SendDirectMessageAsync(default!, default!, Arg.Any<CancellationToken>()).ReturnsForAnyArgs(_ =>
+        {
+            // GeoGuessr echoes the first message but not the second.
+            host.EchoSends = ++parts < 2;
+            return Result.Success();
+        });
+
+        var handling = HandleAsync(host, Reply($"{new string('a', 250)} {new string('b', 250)} {new string('c', 250)}"));
+        await WaitUntilAsync(() => parts == 2);
+        host.Time.Advance(host.Options.Control.DmReply.EchoTimeout);
+        await handling.WaitAsync(TimeSpan.FromSeconds(5));
+
+        parts.Should().Be(2);
+        var feedback = (await host.ReadQueuedMessagesAsync()).Should().ContainSingle().Which.Should().BeOfType<ReplyFeedback>().Subject;
+        feedback.Kind.Should().Be(ReplyFeedbackKind.Unconfirmed);
+        feedback.Reason.Should().Be("GeoGuessr confirmed 1 of the 3 messages this was split into. Message 2 may not have arrived, and the rest weren't sent.");
+        (await host.WithStoreAsync(store => store.FindPendingReplyAsync(Peer, ChatText.Hash(new string('b', 250))))).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task MissingEchoButInTheHistory_CarriesOn()
+    {
+        await using var host = await CreateHostAsync();
+        host.EchoSends = false;
+        host.Api.GetChatHistoryAsync(Peer, Arg.Any<CancellationToken>()).Returns(call =>
+            [new ChatMessage("m1", ChatPayloadType.Text, "only", ShadowTestHost.OwnUserId, Peer, false, host.Time.GetUtcNow(), "room")]);
+
+        var handling = HandleAsync(host, Reply("only"));
+        await WaitUntilAsync(() => host.Sender.ReceivedCalls().Any());
+        host.Time.Advance(host.Options.Control.DmReply.EchoTimeout);
+        await handling.WaitAsync(TimeSpan.FromSeconds(5));
+
+        (await host.ReadQueuedMessagesAsync()).OfType<ReplyFeedback>().Should().ContainSingle().Which.Kind.Should().Be(ReplyFeedbackKind.Delivered);
+    }
+
+    [Fact]
+    public async Task ConnectionLostAfterTheFirstMessage_SaysHowFarItGot()
+    {
+        await using var host = await CreateHostAsync();
+        var parts = 0;
+        host.Sender.SendDirectMessageAsync(default!, default!, Arg.Any<CancellationToken>()).ReturnsForAnyArgs(_ =>
+            ++parts == 1 ? Result.Success() : new Error(ErrorKind.Unavailable, "chat.offline", "Not sent, because the bot isn't connected to GeoGuessr right now."));
+
+        await HandleAsync(host, Reply(string.Join(' ', Enumerable.Repeat(new string('x', 250), 3))));
+
+        parts.Should().Be(2);
+        var feedback = (await host.ReadQueuedMessagesAsync()).Should().ContainSingle().Which.Should().BeOfType<ReplyFeedback>().Subject;
+        feedback.Kind.Should().Be(ReplyFeedbackKind.Unconfirmed);
+        feedback.Reason.Should().StartWith("Only the first 1 of the 3 messages this was split into were sent.");
+    }
+
+    [Fact]
+    public async Task RateLimit_CountsEveryMessageOfASplitReply()
+    {
+        await using var host = await CreateHostAsync(options => options.Control.DmReply.MaxPerMinute = 5);
+
+        await HandleAsync(host, Reply(string.Join(' ', Enumerable.Repeat(new string('x', 250), 4))));
+        await HandleAsync(host, Reply("one"));
+        await HandleAsync(host, Reply(string.Join(' ', Enumerable.Repeat(new string('y', 250), 2))));
+
+        await host.Sender.ReceivedWithAnyArgs(5).SendDirectMessageAsync(default!, default!, default);
+        (await host.ReadQueuedMessagesAsync()).OfType<ReplyFeedback>().Last().Reason.Should().Contain("Too many messages");
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (!condition())
+        {
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(5);
+        }
     }
 
     [Fact]
@@ -306,6 +416,18 @@ public sealed class PendingReplyMonitorTests
 
         (await host.ReadQueuedMessagesAsync()).Should().BeEmpty();
     }
+
+    [Fact]
+    public async Task PendingSomeoneStillWaitsFor_IsLeftAlone()
+    {
+        await using var host = await CreateHostWithPendingAsync();
+        using var waiting = host.Get<ChatEchoes>().Expect(ChatRoom.Direct(Peer), "hello");
+
+        await SettleAsync(host);
+
+        (await host.ReadQueuedMessagesAsync()).Should().BeEmpty();
+        (await host.WithStoreAsync(store => store.FindPendingReplyAsync(Peer, ChatText.Hash("hello")))).Should().NotBeNull();
+    }
 }
 
 public sealed class AccountControlServiceTests
@@ -378,12 +500,35 @@ public sealed class AccountControlServiceTests
         await host.Sender.Received(1).SendClubMessageAsync("club1", "hello club", Arg.Any<CancellationToken>());
     }
 
-    [Theory]
-    [InlineData("club1", "   ", "club-chat.length")]
-    [InlineData(null, "hello", "club-chat.no_club")]
-    public async Task ClubSay_RefusesWhatCannotBeSent(string? clubId, string text, string expectedCode)
+    [Fact]
+    public async Task ClubSay_SplitsALongMessage()
     {
         await using var host = await CreateHostAsync([]);
+        host.Get<AccountContext>().Set(ShadowTestHost.OwnUserId, "club1");
+        host.Sender.SendClubMessageAsync(default!, default!, Arg.Any<CancellationToken>()).ReturnsForAnyArgs(Result.Success());
+        var first = new string('a', 200);
+        var second = new string('b', 200);
+
+        var result = await Control(host).SendClubMessageAsync(ShadowTestHost.AuthorizedUser, $"{first} {second}", CancellationToken.None);
+
+        result.IsSuccess.Should().BeTrue();
+        Received.InOrder(() =>
+        {
+            host.Sender.SendClubMessageAsync("club1", first, Arg.Any<CancellationToken>());
+            host.Sender.SendClubMessageAsync("club1", second, Arg.Any<CancellationToken>());
+        });
+    }
+
+    [Theory]
+    [InlineData("club1", "   ", "club-chat.empty")]
+    [InlineData("club1", "a b c d e f", "club-chat.too_long", 3)]
+    [InlineData(null, "hello", "club-chat.no_club")]
+    public async Task ClubSay_RefusesWhatCannotBeSent(string? clubId, string text, string expectedCode, int maxParts = 5)
+    {
+        await using var host = await CreateHostAsync([]);
+        host.Options.Control.ClubChat.MaxParts = maxParts;
+        host.Options.Control.ClubChat.MaxLineBreaks = 0;
+        text = text.Replace(' ', '\n');
         host.Get<AccountContext>().Set(ShadowTestHost.OwnUserId, clubId);
 
         var result = await Control(host).SendClubMessageAsync(ShadowTestHost.AuthorizedUser, text, CancellationToken.None);

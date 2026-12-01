@@ -34,10 +34,14 @@ Update the secret and restart. The token must belong to the same account, becaus
 
 | Reaction | Meaning |
 |---|---|
-| ✅ | Delivered |
-| ⚠️ | Sent, but GeoGuessr didn't confirm it |
+| ✅ | Delivered, every message of it |
+| ⚠️ | Sent, but GeoGuessr didn't confirm it, or only part of a split reply went out. The reply says how far it got |
 | ❌ | Not sent, because the bot wasn't connected |
 | 🚫 | Refused, with the reason in a reply |
+
+A reply longer than GeoGuessr keeps (`Control:DmReply:MaxLength` characters, or `MaxLineBreaks` line breaks) goes out as several messages, split at paragraphs, lines, sentences or spaces, with nothing added to them. Each waits until GeoGuessr echoed the one before, and one that isn't echoed stops the rest. A reply that needs more than `MaxParts` messages is refused. Each message counts towards `MaxPerMinute`. `/shadow club-say` splits the same way, with the limits under `Control:ClubChat`.
+
+Reacting needs Read Message History and Add Reactions in the forum, and replying to a message needs Read Message History. Without them, the reason is still posted as a plain message in the post, and the log warns `Feedback on replies needs Read Message History and Add Reactions`.
 
 ## Automations
 

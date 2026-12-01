@@ -2,6 +2,7 @@
 
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Control;
 using GeoGuessrAccountShadowBot.Application.Handlers;
@@ -33,7 +34,7 @@ public sealed partial class AutomationEngine(
     OutboxSignal outboxSignal,
     ControlCommandRunner runner,
     IGeoGuessrApi api,
-    IGeoGuessrChatSender sender,
+    ChatPartSender sender,
     AccountContext account,
     ConnectionStatus connection,
     ReconcileRequests reconcile,
@@ -48,7 +49,7 @@ public sealed partial class AutomationEngine(
     private readonly AutomationSignal _signal = signal;
     private readonly ControlCommandRunner _runner = runner;
     private readonly IGeoGuessrApi _api = api;
-    private readonly IGeoGuessrChatSender _sender = sender;
+    private readonly ChatPartSender _sender = sender;
     private readonly AccountContext _account = account;
     private readonly ConnectionStatus _connection = connection;
     private readonly ReconcileRequests _reconcile = reconcile;
@@ -616,10 +617,10 @@ public sealed partial class AutomationEngine(
                 return false;
             }
 
-            switch (_engine._rateGate.TryAcquire(plan.DmRecipient, out var wait))
+            switch (_engine._rateGate.TryAcquire(plan.DmRecipient, out var wait, plan.Parts))
             {
                 case RateDecision.PlayerLimit:
-                    Log($"⏭️ {plan.Description}: this player already got {Settings.Control.Automation.MaxDmsPerPlayerPerHour} automated DMs in the last hour.");
+                    Log($"⏭️ {plan.Description}: this player would get more than {Settings.Control.Automation.MaxDmsPerPlayerPerHour} automated DMs in an hour.");
                     return true;
                 case RateDecision.Wait:
                     _run = _run with { State = AutomationRunState.Pending, ResumeAt = Now + wait };
@@ -665,7 +666,8 @@ public sealed partial class AutomationEngine(
             Func<CancellationToken, Task<Result>> Execute,
             bool NeedsSocket = false,
             string? DmRecipient = null,
-            string? Skip = null);
+            string? Skip = null,
+            int Parts = 1);
 
         private async Task<ActionPlan?> PlanAsync(AutomationStep step, CancellationToken cancellationToken)
         {
@@ -679,8 +681,7 @@ public sealed partial class AutomationEngine(
                         }
 
                         var text = Scope.RenderPlain(dm.Text);
-                        var max = Settings.Control.DmReply.MaxLength;
-                        if (await CheckTextAsync(dm.Path, text, max, cancellationToken).ConfigureAwait(false) is false)
+                        if (await SplitAsync(dm.Path, text, Settings.Control.DmReply.Limits, cancellationToken).ConfigureAwait(false) is not { } parts)
                         {
                             return null;
                         }
@@ -696,15 +697,17 @@ public sealed partial class AutomationEngine(
                             $"Send a DM to {label}: {AutomationMarkup.Untrusted(text)}",
                             "dm",
                             peer,
-                            ct => SendDmAsync(peer, text, ct),
+                            ct => SendDmAsync(peer, parts, ct),
                             NeedsSocket: true,
-                            DmRecipient: peer);
+                            DmRecipient: peer,
+                            Parts: parts.Count);
                     }
 
                 case SendClubMessageStep club:
                     {
                         var text = Scope.RenderPlain(club.Text);
-                        if (await CheckTextAsync(club.Path, text, Settings.Control.ClubChat.MaxLength, cancellationToken).ConfigureAwait(false) is false)
+                        var settings = Settings.Control.ClubChat;
+                        if (await SplitAsync(club.Path, text, settings.Limits, cancellationToken).ConfigureAwait(false) is not { } parts)
                         {
                             return null;
                         }
@@ -719,8 +722,9 @@ public sealed partial class AutomationEngine(
                             $"Post in club chat: {AutomationMarkup.Untrusted(text)}",
                             "club-say",
                             clubId,
-                            ct => _engine._sender.SendClubMessageAsync(clubId, text, ct),
-                            NeedsSocket: true);
+                            ct => _engine._sender.SendAsync(ChatRoom.Club(clubId), parts, settings.EchoTimeout, null, ct),
+                            NeedsSocket: true,
+                            Parts: parts.Count);
                     }
 
                 case PlayerActionStep action:
@@ -814,41 +818,55 @@ public sealed partial class AutomationEngine(
             }, Skip: skip);
         }
 
-        private async Task<bool> CheckTextAsync(string path, string text, int max, CancellationToken cancellationToken)
+        /// <summary>Splits a text into the messages GeoGuessr won't cut, or fails the run.</summary>
+        private async Task<IReadOnlyList<string>?> SplitAsync(string path, string text, ChatLimits limits, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(text))
             {
                 await FinishAsync(AutomationRunState.Failed, $"{path}: the text came out empty.", cancellationToken).ConfigureAwait(false);
-                return false;
+                return null;
             }
 
-            if (text.Length > max)
+            if (ChatTextSplitter.TrySplit(text, limits, out var parts) is { } invalid)
             {
-                await FinishAsync(AutomationRunState.Failed, $"{path}: the text has {text.Length} characters, and GeoGuessr cuts at {max}.", cancellationToken).ConfigureAwait(false);
-                return false;
+                await FinishAsync(AutomationRunState.Failed, $"{path}: {invalid.Message}", cancellationToken).ConfigureAwait(false);
+                return null;
             }
 
-            return true;
+            // Each message counts as an action, so more than the limit could never get a slot.
+            var automation = Settings.Control.Automation;
+            var allowed = Math.Min(automation.MaxActionsPerMinute, automation.MaxActionsPerHour);
+            if (parts.Count > allowed)
+            {
+                await FinishAsync(AutomationRunState.Failed, $"{path}: the text needs {parts.Count} GeoGuessr messages, but automations may only send {allowed} at once.", cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+
+            return parts;
         }
 
         /// <summary>
-        /// Sends a DM. The pending row has to exist before the send, because the echo can come back
-        /// within milliseconds, and it's what shows the message as sent by the rule.
+        /// Sends a DM, split into several when GeoGuessr would cut it. Each part is recorded before
+        /// it goes out, because its echo can come back within milliseconds, and the record is what
+        /// shows the message as sent by the rule.
         /// </summary>
-        private async Task<Result> SendDmAsync(string peer, string text, CancellationToken cancellationToken)
+        private Task<Result> SendDmAsync(string peer, IReadOnlyList<string> parts, CancellationToken cancellationToken)
         {
-            var hash = ChatText.Hash(text);
-            _store.AddPendingReply(peer, hash, 0, 0, Now, Rule.Name);
-            await _store.CommitAsync(cancellationToken).ConfigureAwait(false);
-
-            var result = await _engine._sender.SendDirectMessageAsync(peer, text, cancellationToken).ConfigureAwait(false);
-            if (!result.IsSuccess && await _store.FindPendingReplyAsync(peer, hash, cancellationToken).ConfigureAwait(false) is { } pending)
-            {
-                await _store.RemovePendingReplyAsync(pending.Id, cancellationToken).ConfigureAwait(false);
-                await _store.CommitAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            return result;
+            var hooks = new ChatPartHooks(
+                async (part, ct) =>
+                {
+                    _store.AddPendingReply(peer, ChatText.Hash(part), 0, 0, Now, Rule.Name);
+                    await _store.CommitAsync(ct).ConfigureAwait(false);
+                },
+                async (part, ct) =>
+                {
+                    if (await _store.FindPendingReplyAsync(peer, ChatText.Hash(part), ct).ConfigureAwait(false) is { } pending)
+                    {
+                        await _store.RemovePendingReplyAsync(pending.Id, ct).ConfigureAwait(false);
+                        await _store.CommitAsync(ct).ConfigureAwait(false);
+                    }
+                });
+            return _engine._sender.SendAsync(ChatRoom.Direct(peer), parts, Settings.Control.DmReply.EchoTimeout, hooks, cancellationToken);
         }
 
         private async Task<bool> WaitForSocketAsync(CancellationToken cancellationToken)

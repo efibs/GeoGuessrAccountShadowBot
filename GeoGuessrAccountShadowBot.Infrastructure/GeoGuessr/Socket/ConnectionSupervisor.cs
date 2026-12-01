@@ -2,6 +2,7 @@
 
 using System.Net.WebSockets;
 using GeoGuessrAccountShadowBot.Application;
+using GeoGuessrAccountShadowBot.Application.Chat;
 using GeoGuessrAccountShadowBot.Application.Connection;
 using GeoGuessrAccountShadowBot.Application.Options;
 using GeoGuessrAccountShadowBot.Application.Pipeline;
@@ -28,6 +29,7 @@ internal sealed partial class ConnectionSupervisor(
     ConnectionStatus status,
     ConnectionAnnouncer announcer,
     IEventPublisher events,
+    ChatEchoes echoes,
     ReconciliationCoordinator reconciliation,
     ReconcileRequests reconcileRequests,
     IOptions<ShadowOptions> options,
@@ -239,6 +241,7 @@ internal sealed partial class ConnectionSupervisor(
                 events.TryPublish(presence);
                 break;
             case DecodedFrame.Event decoded:
+                OfferEcho(decoded.ShadowEvent);
                 await gate.PassAsync(decoded.ShadowEvent, cancellationToken).ConfigureAwait(false);
                 break;
             case DecodedFrame.Doorbell doorbell:
@@ -255,6 +258,23 @@ internal sealed partial class ConnectionSupervisor(
                 break;
             case DecodedFrame.Malformed:
                 LogMalformedFrame();
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Hands the account's own messages to whoever waits for them, before the event queues behind
+    /// others, because the next part of a split message waits for this one.
+    /// </summary>
+    private void OfferEcho(ShadowEvent shadowEvent)
+    {
+        switch (shadowEvent)
+        {
+            case DirectMessageReceived { Message: var message } when message.IsSentBy(account.UserId):
+                echoes.Offer(ChatRoom.Direct(message.PeerOf(account.UserId)), message);
+                break;
+            case ClubChatMessageReceived { Message: var message } club when message.IsSentBy(account.UserId):
+                echoes.Offer(ChatRoom.Club(club.ClubId), message);
                 break;
         }
     }

@@ -11,6 +11,7 @@ using GeoGuessrAccountShadowBot.Application.Ports;
 using GeoGuessrAccountShadowBot.Discord.Rendering;
 using GeoGuessrAccountShadowBot.Domain.Events;
 using GeoGuessrAccountShadowBot.Domain.Model;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace GeoGuessrAccountShadowBot.Discord.Output;
@@ -19,14 +20,15 @@ namespace GeoGuessrAccountShadowBot.Discord.Output;
 /// The one path from the bot to Discord. The dispatcher runs deliveries one at a time, so two
 /// messages from a new partner can't create two forum posts.
 /// </summary>
-internal sealed class DiscordPublisher(
+internal sealed partial class DiscordPublisher(
     DiscordSocketClient client,
     IShadowStore store,
     IAutomationStore automations,
     PlayerDirectory players,
     ForumPostMaintenance postMaintenance,
     IOptions<ShadowOptions> options,
-    TimeProvider timeProvider) : IDiscordPublisher
+    TimeProvider timeProvider,
+    ILogger<DiscordPublisher> logger) : IDiscordPublisher
 {
     private const ThreadArchiveDuration ArchiveAfter = ThreadArchiveDuration.OneWeek;
 
@@ -236,10 +238,40 @@ internal sealed class DiscordPublisher(
             allowedMentions: MentionPolicy.Roles(roles)).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Feedback must reach the author even when the bot lacks a permission, so only the reason is
+    /// required, and it falls back to a plain message. Reacting to a message and replying to it both
+    /// need Read Message History, and reacting also needs Add Reactions (issue #31).
+    /// </summary>
     private async Task PublishReplyFeedbackAsync(ReplyFeedback feedback)
     {
         var channel = await FindChannelAsync<IMessageChannel>(feedback.ThreadId).ConfigureAwait(false);
-        if (channel is null || await channel.GetMessageAsync(feedback.MessageId).ConfigureAwait(false) is not { } message)
+        if (channel is null)
+        {
+            return;
+        }
+
+        IMessage? message;
+        try
+        {
+            message = await channel.GetMessageAsync(feedback.MessageId).ConfigureAwait(false);
+            if (message is null)
+            {
+                return;
+            }
+        }
+        catch (HttpException exception) when (exception.HttpCode == HttpStatusCode.Forbidden)
+        {
+            LogFeedbackDegraded("read the reply", feedback.ThreadId, (int)exception.HttpCode, exception.DiscordCode);
+            message = null;
+        }
+
+        if (feedback.Reason is { } reason)
+        {
+            await PostReasonAsync(channel, feedback, reason, canReply: message is not null).ConfigureAwait(false);
+        }
+
+        if (message is null)
         {
             return;
         }
@@ -251,16 +283,41 @@ internal sealed class DiscordPublisher(
             ReplyFeedbackKind.NotSent => "❌",
             _ => "🚫"
         };
-        await message.AddReactionAsync(new Emoji(reaction)).ConfigureAwait(false);
 
-        if (feedback.Reason is { } reason)
+        try
         {
-            await channel.SendMessageAsync(
-                reason,
-                messageReference: new MessageReference(feedback.MessageId),
-                allowedMentions: MentionPolicy.Nobody()).ConfigureAwait(false);
+            await message.AddReactionAsync(new Emoji(reaction)).ConfigureAwait(false);
+        }
+        catch (HttpException exception) when (exception.HttpCode == HttpStatusCode.Forbidden || feedback.Reason is not null)
+        {
+            // A missing permission won't fix itself, and once the reason is posted a retry would post it twice.
+            LogFeedbackDegraded("react to the reply", feedback.ThreadId, (int)exception.HttpCode, exception.DiscordCode);
         }
     }
+
+    private async Task PostReasonAsync(IMessageChannel channel, ReplyFeedback feedback, string reason, bool canReply)
+    {
+        if (canReply)
+        {
+            try
+            {
+                await channel.SendMessageAsync(
+                    reason,
+                    messageReference: new MessageReference(feedback.MessageId),
+                    allowedMentions: MentionPolicy.Nobody()).ConfigureAwait(false);
+                return;
+            }
+            catch (HttpException exception) when (exception.HttpCode == HttpStatusCode.Forbidden)
+            {
+                LogFeedbackDegraded("reply to the reply", feedback.ThreadId, (int)exception.HttpCode, exception.DiscordCode);
+            }
+        }
+
+        await channel.SendMessageAsync(reason, allowedMentions: MentionPolicy.Nobody()).ConfigureAwait(false);
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not {Action} in forum post {ThreadId}: Discord answered {HttpCode} ({DiscordCode}). Feedback on replies needs Read Message History and Add Reactions in the forum")]
+    private partial void LogFeedbackDegraded(string action, ulong threadId, int httpCode, DiscordErrorCode? discordCode);
 
     /// <summary>A rule's channel, else the automation report channel, else the status channel.</summary>
     private ulong AutomationChannel(ulong? channelId) =>
