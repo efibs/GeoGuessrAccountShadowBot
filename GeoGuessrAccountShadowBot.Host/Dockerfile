@@ -1,7 +1,7 @@
 # Base images are pinned by digest for reproducible, tamper-evident builds. Dependabot raises pull
 # requests to bump them.
 # The ASP.NET Core runtime, because the bot can serve an API to other instances.
-FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:bc0d6653979efba491ab3d6f589d691f96c309c3c3ef81325efa6978e7b7f242 AS base
+FROM mcr.microsoft.com/dotnet/aspnet:11.0@sha256:ca396ece3f2a2e62c7a03f1d7d710b8bc7e8c9dea5597d091178d9f5bfca13f0 AS base
 # Created before switching user, so that a named volume mounted here inherits this ownership.
 RUN install -d -o 1654 -g 1654 -m 0750 /data
 USER 1654
