@@ -332,6 +332,43 @@ public sealed class HttpRoundTripTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ClubApplications_FollowEveryPage()
+    {
+        Given("GET /api/v4/clubs/club1/applications", """{"items":[{"userId":"a","nick":"A","clubUserType":3}],"paginationToken":"t/1+="}""");
+        Given("GET /api/v4/clubs/club1/applications?paginationToken=t%2F1%2B%3D", """{"items":[{"userId":"b","nick":"B","clubUserType":3}],"paginationToken":"t2"}""");
+        Given("GET /api/v4/clubs/club1/applications?paginationToken=t2", """{"items":[{"userId":"c","nick":"C","clubUserType":3}],"paginationToken":null}""");
+
+        (await Api.GetClubApplicationsAsync("club1"))!.Pending.Keys.Should().Equal("a", "b", "c");
+        _requests.Should().HaveCount(3);
+    }
+
+    [Theory]
+    [InlineData(400)]
+    [InlineData(403)]
+    [InlineData(404)]
+    public async Task ClubApplications_FailAsAWhole_WhenALaterPageFails(int status)
+    {
+        Given("GET /api/v4/clubs/club1/applications", """{"items":[{"userId":"a","nick":"A","clubUserType":3}],"paginationToken":"t1"}""");
+        Given("GET /api/v4/clubs/club1/applications?paginationToken=t1", "{}", status);
+
+        var act = () => Api.GetClubApplicationsAsync("club1");
+
+        await act.Should().ThrowAsync<GeoGuessrUnavailableException>("a partial list would make the rest look withdrawn");
+    }
+
+    [Fact]
+    public async Task ClubApplications_StopReading_WhenThePagesNeverEnd()
+    {
+        Given("GET /api/v4/clubs/club1/applications", """{"items":[],"paginationToken":"t1"}""");
+        Given("GET /api/v4/clubs/club1/applications?paginationToken=t1", """{"items":[],"paginationToken":"t1"}""");
+
+        var act = () => Api.GetClubApplicationsAsync("club1");
+
+        await act.Should().ThrowAsync<GeoGuessrUnavailableException>();
+        _requests.Should().HaveCount(50);
+    }
+
+    [Fact]
     public async Task ClubApplicationAnswers_PostTheUserId()
     {
         Given("POST /api/v4/clubs/club1/accept-application", "");

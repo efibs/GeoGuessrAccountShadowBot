@@ -89,15 +89,15 @@ public sealed class ClubMissionBoardHandler(IEventContext context) : IShadowEven
 /// Compares the club's pending applications with the stored ones. The first snapshot is recorded
 /// without announcing anything, like every other baseline.
 /// </summary>
-public sealed class ClubApplicationsFetchedHandler(IShadowStore store, IEventContext context)
+public sealed class ClubApplicationsFetchedHandler(IShadowStore store, IEventContext context, TimeProvider timeProvider)
     : IShadowEventHandler<ClubApplicationsFetched>
 {
     private const string StateKey = SnapshotKeys.ClubApplications;
 
     public async ValueTask HandleAsync(ClubApplicationsFetched shadowEvent, CancellationToken cancellationToken)
     {
-        var current = shadowEvent.Applications;
         var previous = await store.ReadStateAsync<ClubApplicationSet>(StateKey, cancellationToken).ConfigureAwait(false);
+        var current = shadowEvent.Applications.WithFirstSeen(previous, timeProvider.GetUtcNow());
 
         if (previous is not null)
         {

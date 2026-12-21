@@ -62,7 +62,8 @@ public sealed partial class AutomationScript
 
     private static readonly HashSet<string> CheapPlayerFields = new(StringComparer.Ordinal)
     {
-        "id", "nick", "profile_url", "is_friend", "has_requested", "was_requested", "is_club_member", "has_applied"
+        "id", "nick", "profile_url", "is_friend", "has_requested", "was_requested", "is_club_member", "has_applied",
+        "applied_at", "application_age_days"
     };
 
     private static bool NeedsProfile(string source) =>

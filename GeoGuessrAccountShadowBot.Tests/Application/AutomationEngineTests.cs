@@ -603,6 +603,52 @@ public sealed class AutomationEngineTests
     }
 
     [Fact]
+    public async Task OldClubApplications_CanBeDeclinedOnASchedule_AndNewerOnesStay()
+    {
+        await using var host = await HostAsync(
+            options =>
+            {
+                options.GeoGuessr.Club.Enabled = true;
+                options.Events[EventKeys.ClubApplicationReceived].Enabled = true;
+            },
+            """{ "Name": "check", "On": "Schedule", "Cron": "0 18 * * *", "Do": [{ "Raise": { "Event": "check", "ForEach": "ClubApplications" } }] }""",
+            """{ "Name": "decline-old", "On": "Custom:check", "When": "player.application_age_days >= 14", "Do": [{ "DeclineClubApplication": true }] }""");
+        host.Get<AccountContext>().Set(Own, "club1");
+        host.Api.DeclineClubApplicationAsync("club1", Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Result.Success());
+        var scheduler = host.Get<AutomationScheduler>();
+        var peer = new ClubApplicant(Peer, "Peery");
+        var other = new ClubApplicant(Other, "Otto");
+
+        await host.ProcessAsync(new ClubApplicationsFetched(ClubApplicationSet.From([peer])));
+        host.Time.Advance(TimeSpan.FromDays(1));
+        await host.ProcessAsync(new ClubApplicationsFetched(ClubApplicationSet.From([peer, other])));
+        await scheduler.TickAsync(CancellationToken.None);
+
+        // At 18:00 the first application is 14 days and 6 hours old, and the second a day less.
+        host.Time.Advance(TimeSpan.FromDays(13) + TimeSpan.FromHours(6));
+        await scheduler.TickAsync(CancellationToken.None);
+        await RunAutomationsAsync(host);
+
+        await host.Api.Received(1).DeclineClubApplicationAsync("club1", Peer, Arg.Any<CancellationToken>());
+        await host.Api.DidNotReceive().DeclineClubApplicationAsync("club1", Other, Arg.Any<CancellationToken>());
+        await host.Api.DidNotReceiveWithAnyArgs().GetPlayerProfileAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task ApplicationAge_NeverMatches_WithoutAnApplication()
+    {
+        await using var host = await HostAsync(
+            """{ "Name": "old", "On": "FriendRequestAccepted", "When": "player.application_age_days >= 0", "Do": [{ "PostDiscord": "old" }] }""",
+            """{ "Name": "young", "On": "FriendRequestAccepted", "When": "player.application_age_days < 14", "Do": [{ "PostDiscord": "young" }] }""");
+
+        await host.ProcessAsync(new FriendRequestAccepted(Peer));
+        await RunAutomationsAsync(host);
+
+        (await RunsAsync(host)).Should().HaveCount(2);
+        (await QueuedAsync<AutomationPost>(host)).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task Schedules_RecordABaseline_ThenRunAtTheirTime()
     {
         await using var host = await HostAsync("""

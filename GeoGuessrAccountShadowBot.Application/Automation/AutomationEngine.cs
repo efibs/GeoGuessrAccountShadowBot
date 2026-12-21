@@ -396,7 +396,8 @@ public sealed partial class AutomationEngine(
                 relations.HasRequested,
                 relations.WasRequested,
                 relations.IsClubMember,
-                relations.HasApplied);
+                relations.HasApplied,
+                relations.AppliedAt);
         }
 
         /// <summary>Checks age, condition and limits. A manual run skips the age and the limits.</summary>

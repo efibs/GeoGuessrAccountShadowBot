@@ -58,9 +58,12 @@ internal interface IGeoGuessrRestApi
     [Get("/api/v4/season-pass/me")]
     Task<IApiResponse<SeasonPassDto>> GetSeasonPassAsync(CancellationToken cancellationToken);
 
-    /// <summary>Pending applications. Answers 403 without the permission to manage them.</summary>
+    /// <summary>
+    /// One page of the pending applications, the first without a token. Answers 403 or 404 without
+    /// the permission to manage them.
+    /// </summary>
     [Get("/api/v4/clubs/{clubId}/applications")]
-    Task<IApiResponse<ClubApplicationsResponse>> GetClubApplicationsAsync(string clubId, CancellationToken cancellationToken);
+    Task<IApiResponse<ClubApplicationsResponse>> GetClubApplicationsAsync(string clubId, [Query] string? paginationToken, CancellationToken cancellationToken);
 
     [Post("/api/v4/clubs/{clubId}/accept-application")]
     Task<IApiResponse> AcceptClubApplicationAsync(string clubId, [Body] ClubApplicationAnswer answer, CancellationToken cancellationToken);
