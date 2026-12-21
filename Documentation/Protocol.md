@@ -104,7 +104,7 @@ All under `https://www.geoguessr.com`, with the `_ncfa` cookie.
 | `DELETE /api/v3/social/friends/<id>` | Declines a request | Observed |
 | `PUT /api/v3/social/friends/<id>?context=` | **Accepts a request** | From the client |
 | `GET /api/v4/clubs/<id>/members`, `/chat` | Club | From GeoClubBot and the client |
-| `GET /api/v4/clubs/<id>/applications` | Pending applications, in `items` | From the client |
+| `GET /api/v4/clubs/<id>/applications` | Pending applications, in `items`. A `paginationToken` in the answer asks for the next page as `?paginationToken=` | From GeoClubBot and the client |
 | `POST /api/v4/clubs/<id>/accept-application`, `/decline-application` | Answers one, with `{"userId"}` | From the client |
 
 The site merges `/applications` with `/invitations` and tells them apart by `clubUserType`: 3 is an application and 2 an invitation. Entries have `userId` and `nick`. The site only shows them to members with the `ManageApplications` permission, so others are assumed to get 403. No frame announces a new application, so they're polled.

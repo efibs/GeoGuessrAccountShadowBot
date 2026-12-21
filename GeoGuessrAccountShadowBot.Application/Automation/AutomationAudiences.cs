@@ -7,7 +7,8 @@ using GeoGuessrAccountShadowBot.Domain.Model;
 namespace GeoGuessrAccountShadowBot.Application.Automation;
 
 /// <summary>How a player relates to the account, by the last snapshots, which costs no GeoGuessr call.</summary>
-public sealed record PlayerRelations(bool IsFriend, bool HasRequested, bool WasRequested, bool IsClubMember, bool HasApplied)
+public sealed record PlayerRelations(
+    bool IsFriend, bool HasRequested, bool WasRequested, bool IsClubMember, bool HasApplied, DateTimeOffset? AppliedAt)
 {
     public static async Task<PlayerRelations> ReadAsync(IShadowStore store, string userId, CancellationToken cancellationToken)
     {
@@ -20,7 +21,8 @@ public sealed record PlayerRelations(bool IsFriend, bool HasRequested, bool WasR
             friendships?.Incoming.Contains(userId) ?? false,
             friendships?.Outgoing.Contains(userId) ?? false,
             roster?.Members.ContainsKey(userId) ?? false,
-            applications?.Pending.ContainsKey(userId) ?? false);
+            applications?.Pending.ContainsKey(userId) ?? false,
+            applications?.Pending.GetValueOrDefault(userId)?.FirstSeenAt);
     }
 }
 
