@@ -20,6 +20,7 @@ namespace GeoGuessrAccountShadowBot.Application.Automation;
 /// <param name="WasRequested">Got a friend request from the account that is still pending.</param>
 /// <param name="IsClubMember">In the account's club, by the last roster.</param>
 /// <param name="HasApplied">Has a pending application to the club.</param>
+/// <param name="AppliedAt">When the bot first saw that application.</param>
 public sealed record AutomationPlayer(
     string Id,
     string Nick,
@@ -28,7 +29,8 @@ public sealed record AutomationPlayer(
     bool HasRequested,
     bool WasRequested,
     bool IsClubMember,
-    bool HasApplied);
+    bool HasApplied,
+    DateTimeOffset? AppliedAt);
 
 /// <summary>
 /// Builds the variables scripts see. Everything is copied into plain Scriban objects, so scripts
@@ -83,6 +85,8 @@ public static class AutomationVariables
             ["was_requested"] = player.WasRequested,
             ["is_club_member"] = player.IsClubMember,
             ["has_applied"] = player.HasApplied,
+            ["applied_at"] = player.AppliedAt?.UtcDateTime,
+            ["application_age_days"] = player.AppliedAt is { } applied ? (int)(now - applied).TotalDays : null,
             ["found"] = player.Profile is not null
         };
 

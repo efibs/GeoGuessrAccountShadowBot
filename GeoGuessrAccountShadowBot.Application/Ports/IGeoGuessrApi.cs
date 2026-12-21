@@ -9,7 +9,7 @@ namespace GeoGuessrAccountShadowBot.Application.Ports;
 public sealed class GeoGuessrUnauthorizedException(string message) : Exception(message);
 
 /// <summary>GeoGuessr couldn't be reached or answered with an error. Trying again later may work.</summary>
-public sealed class GeoGuessrUnavailableException(string message, Exception innerException) : Exception(message, innerException);
+public sealed class GeoGuessrUnavailableException(string message, Exception? innerException = null) : Exception(message, innerException);
 
 /// <summary>A chat room with one partner, and as many of its messages as the response carried.</summary>
 public sealed record ChatRoomSummary(string PeerId, int MessageCount, IReadOnlyList<ChatMessage> Messages);

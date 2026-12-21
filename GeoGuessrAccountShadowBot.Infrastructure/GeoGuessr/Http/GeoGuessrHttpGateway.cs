@@ -18,6 +18,10 @@ namespace GeoGuessrAccountShadowBot.Infrastructure.GeoGuessr.Http;
 internal sealed class GeoGuessrHttpGateway(IGeoGuessrRestApi api, AccountContext account) : IGeoGuessrApi
 {
     private const int MaxSummaryPages = 10;
+
+    /// <summary>Far more than a club should have. It only stops a list that never ends.</summary>
+    private const int MaxApplicationPages = 50;
+
     private const int AppliedClubUserType = 3;
     private const string RejectedSession = "GeoGuessr rejected the session cookie.";
 
@@ -177,21 +181,41 @@ internal sealed class GeoGuessrHttpGateway(IGeoGuessrRestApi api, AccountContext
         }
     }
 
+    /// <summary>
+    /// Reads every page, or fails. A partial list would make the missing applications look
+    /// withdrawn, and then new again on the next read.
+    /// </summary>
     public async Task<ClubApplicationSet?> GetClubApplicationsAsync(string clubId, CancellationToken cancellationToken = default)
     {
-        var response = await CallAsync(() => api.GetClubApplicationsAsync(clubId, cancellationToken)).ConfigureAwait(false);
-        using (response)
+        var items = new List<ClubApplicationDto>();
+        string? token = null;
+
+        for (var page = 0; page < MaxApplicationPages; page++)
         {
-            if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound)
+            var currentToken = token;
+            var response = await CallAsync(() => api.GetClubApplicationsAsync(clubId, currentToken, cancellationToken)).ConfigureAwait(false);
+            using (response)
             {
-                return null;
+                // Only the first page tells about the permission. Later on it's a failed read.
+                if (page == 0 && response.StatusCode is (HttpStatusCode.Forbidden or HttpStatusCode.NotFound))
+                {
+                    return null;
+                }
+
+                var content = await ReadAsync(response).ConfigureAwait(false);
+                items.AddRange(content?.Items ?? []);
+                token = content?.PaginationToken;
             }
 
-            var items = (await ReadAsync(response).ConfigureAwait(false))?.Items ?? [];
-            return ClubApplicationSet.From(items
-                .Where(item => item.ClubUserType == AppliedClubUserType)
-                .Select(item => new ClubApplicant(item.UserId, item.Nick ?? "")));
+            if (string.IsNullOrEmpty(token))
+            {
+                return ClubApplicationSet.From(items
+                    .Where(item => item.ClubUserType == AppliedClubUserType)
+                    .Select(item => new ClubApplicant(item.UserId, item.Nick ?? "")));
+            }
         }
+
+        throw new GeoGuessrUnavailableException($"The club applications didn't end after {MaxApplicationPages} pages.");
     }
 
     public async Task<Result> AcceptClubApplicationAsync(string clubId, string userId, CancellationToken cancellationToken = default)

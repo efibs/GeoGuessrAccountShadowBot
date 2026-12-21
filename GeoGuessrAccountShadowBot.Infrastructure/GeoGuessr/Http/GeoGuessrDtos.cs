@@ -71,8 +71,11 @@ internal sealed record ClubDto(string? Name);
 
 internal sealed record SeasonPassDto(string? SeasonId);
 
-/// <summary>The site merges this list with invitations, so entries carry their kind.</summary>
-internal sealed record ClubApplicationsResponse(List<ClubApplicationDto>? Items);
+/// <summary>
+/// The site merges this list with invitations, so entries carry their kind. The token asks for the
+/// next page, and is missing on the last.
+/// </summary>
+internal sealed record ClubApplicationsResponse(List<ClubApplicationDto>? Items, string? PaginationToken = null);
 
 /// <summary><c>clubUserType</c> is 3 for an application and 2 for an invitation.</summary>
 internal sealed record ClubApplicationDto(string UserId, string? Nick, int ClubUserType);

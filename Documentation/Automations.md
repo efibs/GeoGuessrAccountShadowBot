@@ -109,6 +109,7 @@ Scriban's functions are available, such as `string.contains`, `string.downcase`,
 | `id`, `nick`, `profile_url` | Who it is |
 | `is_friend`, `has_requested`, `was_requested` | A friend, sent the account a request, got one from it |
 | `is_club_member`, `has_applied` | In the club, has a pending application |
+| `applied_at`, `application_age_days` | When the bot first saw the pending application, and the full days since, or null without one |
 | `found` | The profile could be read |
 | `country`, `level`, `is_pro`, `account_type` | From the profile |
 | `created_at`, `account_age_days` | When the account was made |
@@ -118,7 +119,9 @@ Scriban's functions are available, such as `string.contains`, `string.downcase`,
 
 Reading through a field that is null gives null rather than an error, so `player.club.id != account.club_id` is true for someone without a club.
 
-The fields in the first three rows are known without asking GeoGuessr. A rule that reads any other field costs a profile lookup per run.
+GeoGuessr doesn't say when someone applied, so an application's age counts from when the bot first saw it. Applications that were already pending when the bot started recording this count from then. Someone who withdraws and applies again starts over, unless both happen between two polls.
+
+The fields in the first four rows are known without asking GeoGuessr. A rule that reads any other field costs a profile lookup per run.
 
 Also available are `rule.name`, `run.id`, `run.trigger`, `run.depth`, `run.dry_run`, `run.manual`, `account.id`, `account.club_id`, and `now`, the current time in UTC.
 
@@ -266,6 +269,21 @@ Configured rules are checked at startup, with the rest of the configuration. To 
   ]
 }
 ```
+
+**Decline old club applications** every day, with a second rule checking each one:
+
+```json
+{ "Name": "check-applications", "On": "Schedule", "Cron": "0 6 * * *",
+  "Do": [{ "Raise": { "Event": "check-application", "ForEach": "ClubApplications" } }] }
+```
+
+```json
+{ "Name": "decline-old-applications", "On": "Custom:check-application", "Report": "All",
+  "When": "player.application_age_days >= 14",
+  "Do": [{ "DeclineClubApplication": true }] }
+```
+
+This needs `Events:ClubApplicationReceived:Enabled`, because applications are only read while it's on.
 
 **Answer DMs while away**, once an hour per person, and not to old messages:
 
