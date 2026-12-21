@@ -111,8 +111,9 @@ public static class DependencyInjection
         client.AddHttpMessageHandler<GeoGuessrSessionHandler>();
 
         // Refit's AddRefitClient needs its optional reflection package, and this doesn't.
-        services.AddSingleton(provider => RestService.For<IGeoGuessrRestApi>(
-            provider.GetRequiredService<IHttpClientFactory>().CreateClient(HttpClientName)));
+        services.AddSingleton(provider => RestService.ForGenerated<IGeoGuessrRestApi>(
+            provider.GetRequiredService<IHttpClientFactory>().CreateClient(HttpClientName),
+            RefitSettings.ForJsonContext(GeoGuessrJsonContext.Default)));
 
         services.AddSingleton<IGeoGuessrApi, GeoGuessrHttpGateway>();
         return services;
